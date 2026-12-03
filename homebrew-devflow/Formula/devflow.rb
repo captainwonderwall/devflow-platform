@@ -2,8 +2,8 @@ class Devflow < Formula
   desc "AI-powered developer workflow scripts"
   homepage "https://github.com/captainwonderwall/devflow-platform"
   url "https://github.com/captainwonderwall/devflow-platform.git",
-      tag:      "devflow/v1.10.6",
-      revision: "6caebfe64583ed086cfd89a4e75a9fda6ba78cbf"
+      tag:      "devflow/v1.11.0",
+      revision: "ba66a6414bb0c8b41017a3bc60303b1d189160bb"
   license "MIT"
   head "https://github.com/captainwonderwall/devflow-platform.git", branch: "main"
 
