@@ -132,9 +132,38 @@ class TestShellIntegrationInstaller(unittest.TestCase):
                     "switch",
                     "main",
                     "remove",
+                    "--foreground",
                     "feat/LSPAY-46539",
                 ],
             )
+
+    def test_failed_removal_keeps_directory_and_retry_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as bin_dir:
+            self._install(home)
+            bin_path = Path(bin_dir)
+            finish_command = bin_path / "finish-issue"
+            finish_command.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$FINISH_LOG"\nexit 0\n')
+            finish_command.chmod(0o755)
+            wt_command = bin_path / "wt"
+            wt_command.write_text('#!/bin/sh\nif [ "$1" = "remove" ]; then exit 17; fi\nexit 0\n')
+            wt_command.chmod(0o755)
+            worktree = Path(home) / "worktree"
+            worktree.mkdir()
+            (worktree / "keep-me").write_text("user work")
+            (Path(home) / ".finish-issue-branch").write_text("main")
+            (Path(home) / ".finish-issue-remove").write_text("feat/65")
+            (Path(home) / ".finish-issue-worktree-path").write_text(str(worktree))
+            log = Path(home) / "finish-log"
+            env = os.environ.copy()
+            env.update({"HOME": home, "PATH": f"{bin_dir}:{env['PATH']}", "FINISH_LOG": str(log)})
+            result = subprocess.run(
+                ["bash", "-c", 'source "$HOME/.bashrc"; finish-issue 65'],
+                cwd=home, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertEqual((worktree / "keep-me").read_text(), "user work")
+            self.assertTrue((Path(home) / ".finish-issue-remove").exists())
+            self.assertNotIn("--finalize-removal", log.read_text())
 
     def test_failed_switch_does_not_remove_worktree(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as bin_dir:

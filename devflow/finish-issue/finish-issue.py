@@ -435,7 +435,8 @@ def _close_intellij_for_issue(path, issue_id):
     return choice == INTELLIJ_CONTINUE
 
 
-def _finish_one(issue_id, issue_source, branch, path, main_branch, prepare, known_merged=False):
+def _finish_one(issue_id: str, issue_source: str, branch: str, path: str,
+                main_branch: str, prepare: bool, known_merged: bool = False) -> bool:
     """
     Execute merge/dirty checks and worktree removal for a single issue.
     Returns True on success, False if the user aborted.
@@ -471,8 +472,8 @@ def _finish_one(issue_id, issue_source, branch, path, main_branch, prepare, know
         if force_delete:
             ok = _persist_force_delete_for_shell() and ok
         ok = _persist_worktree_path_for_shell(path) and ok
-        remove_issue_context(path)
-        remove_worktree(path)
+        # The shell finalizes tracking only after wt confirms removal. A failed
+        # switch or removal must leave this issue discoverable for a retry.
         return ok
 
     if _cwd_inside_worktree(path):
@@ -489,12 +490,15 @@ def _finish_one(issue_id, issue_source, branch, path, main_branch, prepare, know
               f"Alternatively, 'cd' out of this worktree first and re-run finish-issue.")
         return False
 
-    remove_issue_context(path)
-    remove_worktree(path)
+    repo_dir = _repo_dir_for(path)
+    if not repo_dir:
+        error(f"Could not determine the repository for worktree '{path}'. "
+              "Nothing was removed; check that the worktree is still valid and retry.")
+        return False
     status(f"Removing worktree...")
     if force_remove:
         # Pre-clean uncommitted changes so wt remove can proceed without --force,
-        # preserving wt's own unmerged-branch guard (--force would bypass it).
+        # keeping dirty removal separate from unmerged-branch deletion (-D).
         subprocess.run(
             ["git", "-C", path, "reset", "--hard", "HEAD"],
             capture_output=True, check=False,
@@ -503,12 +507,21 @@ def _finish_one(issue_id, issue_source, branch, path, main_branch, prepare, know
             ["git", "-C", path, "clean", "-fd"],
             capture_output=True, check=False,
         )
-    cmd = ["wt", "remove"] + (["--force"] if force_delete else []) + [branch]
-    result = subprocess.run(cmd, stdout=None, stderr=subprocess.PIPE, text=True)
+    # Never inherit the caller's repository: the picker can span repositories
+    # and can be opened from a non-git workspace directory. Block until removal
+    # finishes before forgetting the worktree or cleaning leftover ignored files.
+    cmd = ["wt", "-C", repo_dir, "remove", "--foreground"] + (["-D"] if force_delete else []) + [branch]
+    try:
+        result = subprocess.run(cmd, stdout=None, stderr=subprocess.PIPE, text=True)
+    except OSError as exc:
+        error(f"Could not run '{' '.join(cmd)}': {exc}")
+        return False
     if result.returncode != 0:
         error(f"'{' '.join(cmd)}' failed:\n{result.stderr}")
         return False
 
+    remove_issue_context(path)
+    remove_worktree(path)
     # wt remove deletes tracked files but may leave gitignored files (e.g. .idea/).
     # Remove the directory entirely if it still exists.
     if os.path.isdir(path):
@@ -517,7 +530,6 @@ def _finish_one(issue_id, issue_source, branch, path, main_branch, prepare, know
     success(f"Removed worktree and branch '{branch}'.")
     summary.add("Branch deleted", branch)
     summary.add("Worktree removed", path)
-    _persist_branch_for_shell(main_branch)
     return True
 
 
@@ -547,7 +559,17 @@ def main():
         help="Do not offer to close the associated JIRA/GitHub tickets "
              "after the worktrees are removed.",
     )
+    parser.add_argument("--finalize-removal", metavar="PATH", help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.finalize_removal:
+        path = args.finalize_removal
+        if os.path.lexists(os.path.join(path, ".git")):
+            error(f"Worktree '{path}' still has git metadata; keeping its tracking entry.")
+            sys.exit(1)
+        remove_issue_context(path)
+        remove_worktree(path)
+        return
 
     check_manager()
     check_shell_function(
@@ -555,7 +577,7 @@ def main():
         f"ERROR: finish-issue shell function is not installed or is out of date.\n"
         f"Re-run the installer: {os.path.join(SCRIPT_DIR, 'install.sh')}\n"
         "Then restart your shell or run: source {rc_path}",
-        required_content=["command finish-issue --prepare", ".finish-issue-force", "finish-issue-worktree-path", 'rm -rf "$_worktree_path"', "finish-issue-force-delete", "wt -C"],
+        required_content=["command finish-issue --prepare", ".finish-issue-force", "finish-issue-worktree-path", 'rm -rf "$_worktree_path"', "finish-issue-force-delete", "wt -C", "--foreground -D", "--finalize-removal"],
     )
 
     tracked = list_tracked_worktrees()

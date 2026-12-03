@@ -52,10 +52,11 @@ if [ -z "$RC_FILE" ]; then
     echo "      fi"
     echo "      if [ -n \"\$_remove\" ]; then"
     echo "          if [ -f ~/.finish-issue-force-delete ]; then"
-    echo "              wt remove --force \"\$_remove\" || _rc=\$?"
+    echo "              wt remove --foreground -D \"\$_remove\" || return \$?"
     echo "          else"
-    echo "              wt remove \"\$_remove\" || _rc=\$?"
+    echo "              wt remove --foreground \"\$_remove\" || return \$?"
     echo "          fi"
+    echo "          command finish-issue --finalize-removal \"\$_worktree_path\" || return \$?"
     echo "          if [ -n \"\$_worktree_path\" ] && [ -d \"\$_worktree_path\" ]; then"
     echo "              rm -rf \"\$_worktree_path\""
     echo "          fi"
@@ -98,10 +99,11 @@ finish-issue() {
     fi
     if [ -n "$_remove" ]; then
         if [ -f ~/.finish-issue-force-delete ]; then
-            wt remove --force "$_remove" || _rc=$?
+            wt remove --foreground -D "$_remove" || return $?
         else
-            wt remove "$_remove" || _rc=$?
+            wt remove --foreground "$_remove" || return $?
         fi
+        command finish-issue --finalize-removal "$_worktree_path" || return $?
         if [ -n "$_worktree_path" ] && [ -d "$_worktree_path" ]; then
             rm -rf "$_worktree_path"
         fi

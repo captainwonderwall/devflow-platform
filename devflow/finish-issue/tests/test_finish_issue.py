@@ -92,6 +92,66 @@ class TestPromptUnmergedChoice(unittest.TestCase):
         self.assertIn("main", message)
 
 
+class TestRepositoryScopedRemoval(unittest.TestCase):
+    def setUp(self) -> None:
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        for name, value in (("is_dirty", False), ("_cwd_inside_worktree", False),
+                            ("_repo_dir_for", "/repos/main")):
+            self.stack.enter_context(unittest.mock.patch.object(finish_issue, name, return_value=value))
+        self.context = self.stack.enter_context(unittest.mock.patch.object(finish_issue, "remove_issue_context"))
+        self.state = self.stack.enter_context(unittest.mock.patch.object(finish_issue, "remove_worktree"))
+        self.marker = self.stack.enter_context(unittest.mock.patch.object(finish_issue, "_persist_branch_for_shell"))
+        self.stack.enter_context(unittest.mock.patch.object(finish_issue.os.path, "isdir", return_value=False))
+        self.run = self.stack.enter_context(unittest.mock.patch.object(
+            finish_issue.subprocess, "run", return_value=unittest.mock.Mock(returncode=0, stderr="")))
+
+    def finish(self, path: str = "/repos/feature") -> bool:
+        return finish_issue._finish_one("65", "github", "feat/65", path, "main", False, known_merged=True)
+
+    def test_failure_keeps_context_and_tracking(self) -> None:
+        self.run.return_value.returncode = 1
+        self.assertFalse(self.finish())
+        self.context.assert_not_called()
+        self.state.assert_not_called()
+        self.marker.assert_not_called()
+
+    def test_missing_wt_keeps_context_and_tracking(self) -> None:
+        self.run.side_effect = FileNotFoundError("wt")
+        self.assertFalse(self.finish())
+        self.context.assert_not_called()
+        self.state.assert_not_called()
+
+    def test_unknown_repository_does_not_remove_anything(self) -> None:
+        with unittest.mock.patch.object(finish_issue, "_repo_dir_for", return_value=None):
+            self.assertFalse(self.finish())
+        self.run.assert_not_called()
+        self.context.assert_not_called()
+        self.state.assert_not_called()
+
+    def test_success_forgets_worktree_only_after_removal(self) -> None:
+        def remove(*args: object, **kwargs: object) -> unittest.mock.Mock:
+            self.context.assert_not_called()
+            self.state.assert_not_called()
+            return unittest.mock.Mock(returncode=0, stderr="")
+
+        self.run.side_effect = remove
+        self.assertTrue(self.finish())
+        self.context.assert_called_once_with("/repos/feature")
+        self.state.assert_called_once_with("/repos/feature")
+        # Direct batch removal must not leave a switch marker for the shell.
+        self.marker.assert_not_called()
+
+    def test_each_removal_uses_its_own_repository(self) -> None:
+        with unittest.mock.patch.object(finish_issue, "_repo_dir_for", side_effect=["/repos/one", "/repos/two with spaces"]):
+            self.assertTrue(self.finish("/repos/one-feature"))
+            self.assertTrue(self.finish("/repos/two-feature"))
+        self.assertEqual([call.args[0] for call in self.run.call_args_list], [
+            ["wt", "-C", "/repos/one", "remove", "--foreground", "feat/65"],
+            ["wt", "-C", "/repos/two with spaces", "remove", "--foreground", "feat/65"],
+        ])
+
+
 class TestMainUnmergedBranchHandling(unittest.TestCase):
     """Exercises the force-delete path when the branch is not yet merged."""
 
@@ -109,6 +169,7 @@ class TestMainUnmergedBranchHandling(unittest.TestCase):
             stack.enter_context(unittest.mock.patch.object(finish_issue, "query_worktrees", return_value=worktrees))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "find_for_issue", return_value=[match]))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "get_main_branch", return_value="main"))
+            stack.enter_context(unittest.mock.patch.object(finish_issue, "_repo_dir_for", return_value="/repos/main"))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "is_merged", return_value=False))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "prompt_unmerged_choice",
                 return_value=unmerged_choice))
@@ -148,7 +209,7 @@ class TestMainUnmergedBranchHandling(unittest.TestCase):
         exit_code, mock_run, mock_force_delete = self._run_main_with(UNMERGED_FORCE)
         self.assertEqual(exit_code, 0)
         mock_run.assert_called_once_with(
-            ["wt", "remove", "--force", "feat/wt/gh65-something"],
+            ["wt", "-C", "/repos/main", "remove", "--foreground", "-D", "feat/wt/gh65-something"],
             stdout=None, stderr=unittest.mock.ANY, text=True,
         )
 
@@ -183,6 +244,7 @@ class TestMainDirtyWorktreeHandling(unittest.TestCase):
             stack.enter_context(unittest.mock.patch.object(finish_issue, "query_worktrees", return_value=worktrees))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "find_for_issue", return_value=[match]))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "get_main_branch", return_value="main"))
+            stack.enter_context(unittest.mock.patch.object(finish_issue, "_repo_dir_for", return_value="/repos/main"))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "is_merged", return_value=True))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "is_dirty", return_value=is_dirty_return))
             stack.enter_context(unittest.mock.patch.object(finish_issue, "prompt_dirty_tree_choice", return_value=dirty_choice))
@@ -209,7 +271,7 @@ class TestMainDirtyWorktreeHandling(unittest.TestCase):
     def test_clean_worktree_calls_wt_remove_without_force(self):
         exit_code, mock_run, mock_force, mock_clear = self._run_main_with(is_dirty_return=False, dirty_choice=None)
         mock_run.assert_called_once_with(
-            ["wt", "remove", "feat/wt/gh65-something"], stdout=None,
+            ["wt", "-C", "/repos/main", "remove", "--foreground", "feat/wt/gh65-something"], stdout=None,
             stderr=unittest.mock.ANY, text=True,
         )
         mock_force.assert_not_called()
@@ -223,7 +285,7 @@ class TestMainDirtyWorktreeHandling(unittest.TestCase):
         self.assertEqual(calls[0][0][0], ["git", "-C", "/repos/gh65", "reset", "--hard", "HEAD"])
         self.assertEqual(calls[1][0][0], ["git", "-C", "/repos/gh65", "clean", "-fd"])
         mock_run.assert_called_with(
-            ["wt", "remove", "feat/wt/gh65-something"], stdout=None,
+            ["wt", "-C", "/repos/main", "remove", "--foreground", "feat/wt/gh65-something"], stdout=None,
             stderr=unittest.mock.ANY, text=True,
         )
         mock_force.assert_not_called()  # only used in --prepare mode
@@ -525,9 +587,29 @@ class TestMainWorktreeStateIntegration(unittest.TestCase):
         mock_remove = self._run_main(prepare=False)
         mock_remove.assert_called_once_with("/repos/gh65")
 
-    def test_remove_worktree_called_in_prepare_path(self):
+    def test_prepare_keeps_tracking_until_shell_removal_succeeds(self):
         mock_remove = self._run_main(prepare=True)
-        mock_remove.assert_called_once_with("/repos/gh65")
+        mock_remove.assert_not_called()
+
+    def test_finalize_removal_updates_tracking_without_running_git(self) -> None:
+        with (unittest.mock.patch("sys.argv", ["finish-issue", "--finalize-removal", "/repos/removed"]),
+              unittest.mock.patch.object(finish_issue.os.path, "lexists", return_value=False),
+              unittest.mock.patch.object(finish_issue, "remove_issue_context") as context,
+              unittest.mock.patch.object(finish_issue, "remove_worktree") as state,
+              unittest.mock.patch.object(finish_issue, "check_manager") as manager):
+            finish_issue.main()
+        context.assert_called_once_with("/repos/removed")
+        state.assert_called_once_with("/repos/removed")
+        manager.assert_not_called()
+
+    def test_finalize_refuses_a_worktree_that_still_has_git_metadata(self) -> None:
+        with (unittest.mock.patch("sys.argv", ["finish-issue", "--finalize-removal", "/repos/live"]),
+              unittest.mock.patch.object(finish_issue.os.path, "lexists", return_value=True),
+              unittest.mock.patch.object(finish_issue, "remove_worktree") as state):
+            with self.assertRaises(SystemExit) as raised:
+                finish_issue.main()
+        self.assertEqual(raised.exception.code, 1)
+        state.assert_not_called()
 
 
 class TestMultiIssueSelection(unittest.TestCase):
