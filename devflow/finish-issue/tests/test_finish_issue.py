@@ -419,16 +419,18 @@ class TestMainIssueAutoDetection(unittest.TestCase):
         from devflow_sdk.worktree_state import WorktreeEntry
         entry = WorktreeEntry(path="/repos/gh65", ticket_id="65", source="github")
         match = Workspace(branch="feat/wt/gh65-something", path="/repos/gh65", is_main=False)
-        label = "65 (github) → /repos/gh65"
         exit_code, mock_fetch, mock_checkbox = self._run(
             ["finish-issue"],
             tracked_worktrees=[entry],
             find_return=[match],
-            checkbox_return=[label],
+            checkbox_return=["/repos/gh65"],
         )
         self.assertEqual(exit_code, 0)
         mock_fetch.assert_not_called()
         mock_checkbox.assert_called_once()
+        choices = mock_checkbox.call_args[0][1]
+        self.assertEqual([c.value for c in choices], ["/repos/gh65"])
+        self.assertIn("65 (github) → /repos/gh65", choices[0].title)
 
     def test_no_arg_picker_cancel_exits_1(self):
         from devflow_sdk.worktree_state import WorktreeEntry

@@ -175,6 +175,34 @@ finish-issue
 anything. If the worktree is dirty, it asks whether to abort or discard the
 uncommitted changes.
 
+Run outside any devflow worktree with no argument, `finish-issue` lists every
+worktree devflow tracks, labelled merged (can be removed), not merged, or
+unknown, with a warning when there are uncommitted changes. Merged worktrees
+are preselected. You can select several at once. Choosing an unmerged one
+still asks before force-deleting it.
+
+After the worktrees are removed, `finish-issue` asks, ticket by ticket,
+whether to close each one as Done or Not Done. Skip is preselected, so
+pressing Enter leaves the ticket open. JIRA tickets are moved with `acli`
+and GitHub issues are closed with `gh` (as "completed" or "not planned").
+A failed close is reported in the summary and does not change the exit code.
+Pass `--no-close` to skip this step.
+
+The JIRA statuses used for Done and Not Done default to `Done` and
+`Won't Do`. To match your project's workflow, set them in
+`~/.devflow/config.json`:
+
+```json
+{
+  "tools": {
+    "finish-issue": {
+      "jira_done_status": "Done",
+      "jira_not_done_status": "Won't Do"
+    }
+  }
+}
+```
+
 ## Plugins
 
 `draft-pr` supports plugins for different PR formats. Create a plugin with
