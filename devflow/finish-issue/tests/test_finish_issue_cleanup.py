@@ -20,6 +20,7 @@ _spec = importlib.util.spec_from_file_location(
     "finish_issue_cleanup", os.path.join(_HERE, "..", "finish-issue.py")
 )
 finish_issue = importlib.util.module_from_spec(_spec)
+sys.modules["finish_issue_cleanup"] = finish_issue
 _spec.loader.exec_module(finish_issue)
 
 MERGED = finish_issue.MERGED
